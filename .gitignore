@@ -1,0 +1,5 @@
+build/
+bytewarden.jar
+*.class
+*.jar
+/tmp/

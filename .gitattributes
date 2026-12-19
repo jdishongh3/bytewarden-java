@@ -1,0 +1,5 @@
+# Classify repository strictly by its pure Java 21/25 source and test files.
+src/**/*.java linguist-language=Java
+tests/**/*.java linguist-language=Java
+docs/** linguist-documentation
+Makefile linguist-documentation

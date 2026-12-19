@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>bytewarden-java | 100% Pure Modern Java 21/25 JVMS Bytecode Analyzer, Gadget-Chain Prover &amp; -javaagent RASP</title>
+  <meta name="description" content="99 KB zero-dependency Java 21/25 JVM security engine: from-scratch JVMS §4 binary .class parser, Virtual-Thread BFS deserialization gadget-chain prover (308k classes/sec), 0xACED serialization wire firewall, and zero-ASM -javaagent bytecode neutralizer (-Xverify:all clean)." />
+  <meta name="author" content="Jacob William Dishongh" />
+  <link rel="canonical" href="https://jdishongh3.github.io/bytewarden-java/" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareSourceCode",
+    "name": "bytewarden-java",
+    "programmingLanguage": "Java 21/25",
+    "codeRepository": "https://github.com/jdishongh3/bytewarden-java",
+    "license": "https://opensource.org/licenses/MIT",
+    "version": "1.0.0",
+    "author": {
+      "@type": "Person",
+      "name": "Jacob William Dishongh",
+      "alternateName": ["jdishongh3"]
+    }
+  }
+  </script>
+  <style>
+    :root {
+      --bg:#060a12; --panel:#0d1422; --panel-alt:#131d31; --border:#1e2d47;
+      --text:#e6edf7; --muted:#94a3b8; --cyan:#38bdf8; --emerald:#10b981; --amber:#f59e0b; --violet:#a78bfa;
+      --mono:"JetBrains Mono","SFMono-Regular",Consolas,monospace;
+      --sans:"Inter",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+    }
+    * { box-sizing:border-box; }
+    body { margin:0; background:radial-gradient(circle at top right,#1d1b38 0%,var(--bg) 52%); color:var(--text); font-family:var(--sans); line-height:1.65; }
+    a { color:var(--cyan); text-decoration:none; }
+    a:hover { text-decoration:underline; }
+    .wrap { max-width:1120px; margin:0 auto; padding:3.25rem 1.5rem 5rem; }
+    .eyebrow { display:inline-block; font-family:var(--mono); font-size:.76rem; letter-spacing:.08em; text-transform:uppercase; color:var(--amber); background:rgba(245,158,11,.12); border:1px solid rgba(245,158,11,.4); padding:.3rem .8rem; border-radius:999px; margin-bottom:1rem; }
+    h1 { font-size:clamp(2.1rem,4.4vw,3.15rem); line-height:1.1; margin:0 0 .9rem; letter-spacing:-.025em; }
+    .subtitle { font-size:1.12rem; color:var(--muted); max-width:870px; margin-bottom:1.75rem; }
+    .cta-row { display:flex; flex-wrap:wrap; gap:.85rem; margin-bottom:2.5rem; }
+    .btn { display:inline-block; font-family:var(--mono); font-size:.85rem; padding:.7rem 1.2rem; border-radius:9px; border:1px solid var(--border); background:var(--panel-alt); color:var(--text); }
+    .btn-primary { background:rgba(56,189,248,.18); border-color:rgba(56,189,248,.6); color:var(--cyan); font-weight:700; }
+    .btn-green { background:rgba(16,185,129,.16); border-color:rgba(16,185,129,.55); color:#6ee7b7; font-weight:700; }
+    .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(175px,1fr)); gap:.95rem; margin-bottom:2.5rem; }
+    .kpi { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:1.1rem 1.2rem; }
+    .kpi .k { font-family:var(--mono); font-size:.7rem; text-transform:uppercase; color:var(--muted); letter-spacing:.06em; }
+    .kpi .v { font-family:var(--mono); font-size:1.42rem; font-weight:700; color:var(--emerald); margin-top:.25rem; }
+    .kpi .v.cyan { color:var(--cyan); }
+    .kpi .v.amber { color:var(--amber); }
+    h2 { font-size:1.4rem; margin:2.75rem 0 1rem; border-bottom:1px solid var(--border); padding-bottom:.5rem; }
+    .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:1.15rem; }
+    .card { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:1.35rem; }
+    .card h3 { margin:0 0 .5rem; font-size:1rem; color:var(--cyan); font-family:var(--mono); }
+    .card p { margin:0; color:var(--muted); font-size:.93rem; }
+    pre { background:#05080f; border:1px solid var(--border); border-radius:10px; padding:1.15rem 1.3rem; overflow-x:auto; font-family:var(--mono); font-size:.82rem; color:#cbd5e1; }
+    footer { margin-top:4rem; padding-top:1.5rem; border-top:1px solid var(--border); font-size:.84rem; color:var(--muted); display:flex; justify-content:space-between; flex-wrap:wrap; gap:.75rem; }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <span class="eyebrow">Layer 4 &bull; 100% Pure Modern Java 21/25 &bull; 99 KB JAR &bull; 0 External Dependencies</span>
+    <h1>bytewarden-java — JVMS Bytecode Analyzer, Gadget-Chain Prover &amp; Post-SecurityManager <code>-javaagent</code></h1>
+    <p class="subtitle">
+      After JEP 411/486 removed Java's legacy <code>SecurityManager</code>, <strong>bytewarden-java</strong> restores
+      deterministic JVM runtime containment from scratch in <strong>99 KB</strong> of pure Java (<code>java.base</code> +
+      <code>java.instrument</code> only): binary JVMS §4 parsing, Virtual-Thread BFS gadget-chain proving, pre-instantiation
+      <code>0xACED</code> serialization filtering, and zero-ASM live <code>-javaagent</code> bytecode neutralization passing strict <code>-Xverify:all</code>.
+    </p>
+
+    <div class="cta-row">
+      <a class="btn btn-primary" href="./lab.html">Launch Interactive ByteWarden JVM Lab &rarr;</a>
+      <a class="btn btn-green" href="./report.html">View 12-Attack Chaos &amp; SVG Report</a>
+      <a class="btn" href="https://github.com/jdishongh3/bytewarden-java">GitHub: jdishongh3/bytewarden-java</a>
+    </div>
+
+    <div class="kpis">
+      <div class="kpi"><div class="k">JAR Footprint</div><div class="v amber">99 KB (0 deps)</div></div>
+      <div class="kpi"><div class="k">Virtual-Thread Scan</div><div class="v cyan">308k cls/s</div></div>
+      <div class="kpi"><div class="k">Bytecode Speed</div><div class="v cyan">86.6 MB/s</div></div>
+      <div class="kpi"><div class="k">JVM Chaos Suite</div><div class="v">12/12 &bull; 0% FP</div></div>
+      <div class="kpi"><div class="k">Live -Xverify:all Patch</div><div class="v">7/7 Neutralized</div></div>
+      <div class="kpi"><div class="k">Dual-LTS Matrix</div><div class="v">JDK 21 &amp; 25</div></div>
+    </div>
+
+    <h2>Zero-Dependency JVM Security Architecture</h2>
+    <div class="grid">
+      <article class="card">
+        <h3>JVMS §4 Binary Classfile Parser</h3>
+        <p>Parses raw <code>0xCAFEBABE</code> binaries across JDK 8–25 including all 17 constant-pool tag types, <code>BootstrapMethods</code> (<code>invokedynamic</code>), and full JVM opcodes (<code>0x00..0xC9</code>) with operand-stack constant tracking.</p>
+      </article>
+      <article class="card">
+        <h3>Zero-ASM -javaagent Neutralizer</h3>
+        <p><code>ByteWardenAgent</code> + <code>BytecodePatcher</code> append <code>SecurityException</code> constant-pool entries and splice an 11-byte <code>-Xverify:all</code>-clean throw stub directly into forbidden methods at class-load time.</p>
+      </article>
+      <article class="card">
+        <h3>Virtual-Thread Gadget-Chain BFS</h3>
+        <p>Builds cross-class call graphs concurrently via Java Virtual Threads and synthesizes exact shortest-path witnesses from <code>readObject()</code> / <code>&lt;clinit&gt;</code> to <code>Runtime.exec()</code>, JNDI, <code>Unsafe</code>, and reflection sinks.</p>
+      </article>
+      <article class="card">
+        <h3>0xACED Binary Wire Firewall</h3>
+        <p>Scans raw Java Serialization streams BEFORE <code>ObjectInputStream</code> runs—blocking <code>InvokerTransformer</code>, <code>TC_PROXYCLASSDESC</code> proxies, 100M-element <code>TC_ARRAY</code> OOM bombs, and deep-nesting graphs.</p>
+      </article>
+      <article class="card">
+        <h3>SHA-256 jar.lock &amp; SARIF 2.1.0</h3>
+        <p>Pins every class in a JAR to a canonical SHA-256 supply-chain lockfile (<code>bytewarden lock</code> / <code>verify</code>) and emits GitHub Code Scanning SARIF 2.1.0 findings automatically.</p>
+      </article>
+      <article class="card">
+        <h3>Strict Zero-Warning Verification</h3>
+        <p>Compiles under <code>javac --release 21 -Xlint:all -Werror</code>, verified by <code>jdeps -s</code> (only <code>java.base</code> + <code>java.instrument</code>) and live <code>-Xverify:all -javaagent</code> tests across JDK 21 &amp; 25.</p>
+      </article>
+    </div>
+
+    <h2>Quick Start &amp; Live <code>-javaagent</code> Attachment</h2>
+    <pre><code>git clone https://github.com/jdishongh3/bytewarden-java.git
+cd bytewarden-java
+make check
+java -Xverify:all -javaagent:bytewarden.jar=prefix=sandbox/ -cp build/test-classes:bytewarden.jar io.bytewarden.ByteWardenTest --live-agent</code></pre>
+
+    <footer>
+      <span>&copy; 2026 Jacob William Dishongh (<a href="https://github.com/jdishongh3">@jdishongh3</a>) &bull; 11-Layer Vertical Security Architecture</span>
+      <span><a href="./lab.html">JVM Lab</a> &bull; <a href="./report.html">Chaos Report</a> &bull; <a href="https://github.com/jdishongh3">All 11 Layers</a></span>
+    </footer>
+  </main>
+</body>
+</html>

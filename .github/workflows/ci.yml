@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        java-version: ["21", "25"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up JDK ${{ matrix.java-version }} (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java-version }}
+      - name: Build zero-dependency JAR with -Xlint:all -Werror
+        run: make clean && make jar
+      - name: Verify zero third-party module dependencies (jdeps)
+        run: make jdeps-check
+      - name: Run unit, JVMS parser, patcher & wire-firewall tests (-Xverify:all)
+        run: make test
+      - name: Run live -javaagent runtime bytecode neutralization verification (-Xverify:all)
+        run: make agent-test
+      - name: Run 12-attack JVM chaos suite, SARIF 2.1.0 & Virtual-Thread benchmark
+        run: |
+          java -Xverify:all -jar bytewarden.jar chaos --report /tmp/ci-bytewarden-report.html --sarif /tmp/ci-bytewarden.sarif.json
+          test -s /tmp/ci-bytewarden-report.html
+          test -s /tmp/ci-bytewarden.sarif.json
+          java -Xverify:all -jar bytewarden.jar bench
