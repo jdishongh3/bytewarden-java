@@ -1,5 +1,6 @@
 package io.bytewarden.model;
 
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.List;
@@ -129,8 +130,10 @@ public final class SecurityModels {
 
         public boolean isEntryPoint() {
             return name.equals("readObject")
+                || name.equals("readObjectNoData")
                 || name.equals("readResolve")
                 || name.equals("readExternal")
+                || name.equals("validateObject")
                 || name.equals("finalize")
                 || name.equals("<clinit>")
                 || name.equals("invoke")
@@ -216,23 +219,59 @@ public final class SecurityModels {
         }
     }
 
-    public static String sha256Hex(byte[] data) {
+    private static final MessageDigest SHA256_PROTOTYPE = initSha256Prototype();
+    private static final boolean SHA256_CLONEABLE = testCloneable(SHA256_PROTOTYPE);
+
+    private static MessageDigest initSha256Prototype() {
         try {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            byte[] dig = md.digest(data);
-            return toHex(dig);
+            return MessageDigest.getInstance("SHA-256");
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-256 unavailable in JDK", e);
         }
     }
 
+    private static boolean testCloneable(MessageDigest proto) {
+        try {
+            proto.clone();
+            return true;
+        } catch (CloneNotSupportedException e) {
+            return false;
+        }
+    }
+
+    public static String sha256Hex(byte[] data) {
+        MessageDigest md;
+        if (SHA256_CLONEABLE) {
+            try {
+                // Zero-contention, read-only prototype clone (no JCA lookup, no shared atomics, no ThreadLocal leak)
+                md = (MessageDigest) SHA256_PROTOTYPE.clone();
+            } catch (CloneNotSupportedException e) {
+                md = initSha256Prototype();
+            }
+        } else {
+            md = initSha256Prototype();
+        }
+        return toHex(md.digest(data));
+    }
+
+    public static boolean constantTimeEquals(String a, String b) {
+        if (a == null || b == null) {
+            return false;
+        }
+        return MessageDigest.isEqual(
+            a.getBytes(StandardCharsets.UTF_8),
+            b.getBytes(StandardCharsets.UTF_8)
+        );
+    }
+
+    private static final char[] HEX_DIGITS = "0123456789abcdef".toCharArray();
+
     public static String toHex(byte[] bytes) {
-        char[] hex = "0123456789abcdef".toCharArray();
         char[] out = new char[bytes.length * 2];
         for (int i = 0; i < bytes.length; i++) {
             int v = bytes[i] & 0xFF;
-            out[i * 2] = hex[v >>> 4];
-            out[i * 2 + 1] = hex[v & 0x0F];
+            out[i * 2] = HEX_DIGITS[v >>> 4];
+            out[i * 2 + 1] = HEX_DIGITS[v & 0x0F];
         }
         return new String(out);
     }

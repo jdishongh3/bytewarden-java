@@ -1,7 +1,6 @@
 package io.bytewarden.bytecode;
 
 import java.io.ByteArrayOutputStream;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -51,7 +50,24 @@ public final class ClassFileBuilder {
 
     public int addUtf8(String s) {
         return utf8Cache.computeIfAbsent(s, k -> {
-            byte[] b = k.getBytes(StandardCharsets.UTF_8);
+            ByteArrayOutputStream utf = new ByteArrayOutputStream(k.length());
+            for (int i = 0; i < k.length(); i++) {
+                char c = k.charAt(i);
+                if (c >= 0x0001 && c <= 0x007F) {
+                    utf.write(c);
+                } else if (c <= 0x07FF) {
+                    utf.write(0xC0 | ((c >>> 6) & 0x1F));
+                    utf.write(0x80 | (c & 0x3F));
+                } else {
+                    utf.write(0xE0 | ((c >>> 12) & 0x0F));
+                    utf.write(0x80 | ((c >>> 6) & 0x3F));
+                    utf.write(0x80 | (c & 0x3F));
+                }
+            }
+            byte[] b = utf.toByteArray();
+            if (b.length > 65535) {
+                throw new IllegalArgumentException("CONSTANT_Utf8 exceeds 65535 bytes");
+            }
             cpBytes.write(ClassFileParser.CONSTANT_UTF8);
             writeU2(cpBytes, b.length);
             cpBytes.write(b, 0, b.length);
@@ -164,6 +180,9 @@ public final class ClassFileBuilder {
         int superIdx = addClass(superName);
         int codeAttrUtf8 = addUtf8("Code");
         int bsmAttrUtf8 = bootstraps.isEmpty() ? 0 : addUtf8("BootstrapMethods");
+        if (cpCount > 65535) {
+            throw new IllegalStateException("Constant pool count exceeds JVMS u2 limit: " + cpCount);
+        }
 
         ByteArrayOutputStream out = new ByteArrayOutputStream(512);
         writeU4(out, ClassFileParser.CAFEBABE);

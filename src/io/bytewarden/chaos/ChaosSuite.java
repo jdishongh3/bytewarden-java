@@ -664,15 +664,32 @@ public final class ChaosSuite {
         perfSvg.append("</svg>");
 
         // Inline SVG Chart 2: Defense-in-Depth Layer Coverage (Static + Graph + Live -javaagent + Wire)
+        int wireTotal = 0;
+        int wirePassed = 0;
+        int bytecodeTotal = 0;
+        int bytecodePassed = 0;
+        for (ChaosCaseResult r : sum.attacks()) {
+            if (r.category().startsWith("WIRE_")) {
+                wireTotal++;
+                if (r.passed()) wirePassed++;
+            } else {
+                bytecodeTotal++;
+                if (r.passed()) bytecodePassed++;
+            }
+        }
+        int livePatchTargets = (int) buildAttackFixtures().stream()
+            .filter(AttackFixture::testLiveNeutralize)
+            .count();
+
         StringBuilder layerSvg = new StringBuilder();
         layerSvg.append("<svg viewBox='0 0 560 205' width='100%' height='205' xmlns='http://www.w3.org/2000/svg'>");
         layerSvg.append("<rect width='560' height='205' rx='10' fill='#070c16' stroke='#1e293b'/>");
         layerSvg.append("<text x='18' y='26' fill='#94a3b8' font-family='monospace' font-size='11'>")
                 .append("ByteWarden 4-Pillar JVM Containment Coverage</text>");
         Object[][] bars = {
-            {"JVMS Bytecode Sinks", 10, 10, "#38bdf8"},
-            {"Live -Xverify:all Patch", sum.liveNeutralizedCount(), sum.liveNeutralizedCount(), "#10b981"},
-            {"0xACED Wire Firewall", 2, 2, "#f59e0b"},
+            {"JVMS Bytecode Sinks", bytecodePassed, bytecodeTotal, "#38bdf8"},
+            {"Live -Xverify:all Patch", sum.liveNeutralizedCount(), livePatchTargets, "#10b981"},
+            {"0xACED Wire Firewall", wirePassed, wireTotal, "#f59e0b"},
             {"Benign 0% FP Gate", sum.benignPassed(), sum.benign().size(), "#a78bfa"}
         };
         for (int i = 0; i < bars.length; i++) {
@@ -682,6 +699,7 @@ public final class ChaosSuite {
             int tot = (Integer) bars[i][2];
             String col = (String) bars[i][3];
             double w = tot == 0 ? 0.0 : (got * 280.0 / tot);
+            int pct = tot == 0 ? 0 : (int) Math.round(got * 100.0 / tot);
             layerSvg.append(String.format(Locale.ROOT,
                 "<text x='18' y='%.1f' fill='#cbd5e1' font-family='monospace' font-size='11'>%s</text>",
                 y + 14.0, esc(lbl)));
@@ -689,8 +707,8 @@ public final class ChaosSuite {
                 "<rect x='190' y='%.1f' width='%.1f' height='20' rx='4' fill='%s' fill-opacity='0.85'/>",
                 y, w, col));
             layerSvg.append(String.format(Locale.ROOT,
-                "<text x='%.1f' y='%.1f' fill='#e2e8f0' font-family='monospace' font-size='11'>%d / %d (100%%)</text>",
-                198.0 + w, y + 14.0, got, tot));
+                "<text x='%.1f' y='%.1f' fill='#e2e8f0' font-family='monospace' font-size='11'>%d / %d (%d%%)</text>",
+                198.0 + w, y + 14.0, got, tot, pct));
         }
         layerSvg.append("</svg>");
 
@@ -734,7 +752,7 @@ public final class ChaosSuite {
            .append("<div class='kpi'><div class='lbl'>JVM Attacks Defeated</div><div class='val'>")
            .append(sum.attacksDefeated()).append(" / ").append(sum.attacks().size()).append("</div></div>\n")
            .append("<div class='kpi'><div class='lbl'>Live -Xverify:all Patched</div><div class='val cyan'>")
-           .append(sum.liveNeutralizedCount()).append(" / ").append(sum.liveNeutralizedCount()).append(" Blocked</div></div>\n")
+           .append(sum.liveNeutralizedCount()).append(" / ").append(livePatchTargets).append(" Blocked</div></div>\n")
            .append("<div class='kpi'><div class='lbl'>Benign Workloads (0% FP)</div><div class='val'>")
            .append(sum.benignPassed()).append(" / ").append(sum.benign().size()).append("</div></div>\n")
            .append("<div class='kpi'><div class='lbl'>Virtual-Thread Throughput</div><div class='val cyan'>")

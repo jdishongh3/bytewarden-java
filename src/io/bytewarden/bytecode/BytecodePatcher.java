@@ -5,7 +5,6 @@ import io.bytewarden.bytecode.ClassFileParser.ParsedClassFile;
 import io.bytewarden.bytecode.ClassFileParser.RawCodeAttr;
 
 import java.io.ByteArrayOutputStream;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -25,6 +24,8 @@ import java.util.Set;
 public final class BytecodePatcher {
     private BytecodePatcher() {}
 
+    private static final int MAX_MESSAGE_CHARS = 1024;
+
     public record PatchResult(
         byte[] patchedBytes,
         int methodsNeutralized,
@@ -36,10 +37,27 @@ public final class BytecodePatcher {
         Set<String> blockedMethodNames,
         String policyReason
     ) {
-        ParsedClassFile cf = ClassFileParser.parse(rawClassBytes);
+        if (blockedMethodNames == null || blockedMethodNames.isEmpty()) {
+            return new PatchResult(rawClassBytes, 0, List.of());
+        }
+        ParsedClassFile cf = ClassFileParser.parseInternal(rawClassBytes, false);
+        return neutralizeMethods(cf, blockedMethodNames, policyReason);
+    }
+
+    public static PatchResult neutralizeMethods(
+        ParsedClassFile cf,
+        Set<String> blockedMethodNames,
+        String policyReason
+    ) {
+        byte[] rawClassBytes = cf.rawBytes();
+        if (blockedMethodNames == null || blockedMethodNames.isEmpty()) {
+            return new PatchResult(rawClassBytes, 0, List.of());
+        }
         List<MethodInfo> targets = new ArrayList<>();
         for (MethodInfo mi : cf.methods()) {
-            if (mi.codeAttr() != null && blockedMethodNames.contains(mi.name())) {
+            if (mi.codeAttr() != null
+                && (blockedMethodNames.contains(mi.name())
+                    || blockedMethodNames.contains(mi.name() + mi.descriptor()))) {
                 targets.add(mi);
             }
         }
@@ -82,9 +100,13 @@ public final class BytecodePatcher {
         List<String> neutralizedNames = new ArrayList<>(targets.size());
         for (int i = 0; i < targets.size(); i++) {
             MethodInfo mi = targets.get(i);
+            String reason = (policyReason == null || policyReason.isBlank()) ? "POLICY" : policyReason;
             String msg = "ByteWarden blocked unauthorized JVM sink in "
                 + cf.className().replace('/', '.') + "." + mi.name()
-                + " (" + policyReason + ")";
+                + " (" + reason + ")";
+            if (msg.length() > MAX_MESSAGE_CHARS) {
+                msg = msg.substring(0, MAX_MESSAGE_CHARS - 3) + "...";
+            }
             int msgUtf8 = baseCp + 6 + i * 2;
             int msgStr = msgUtf8 + 1;
             writeUtf8Cp(appendedCp, msg);
@@ -158,7 +180,25 @@ public final class BytecodePatcher {
     }
 
     private static void writeUtf8Cp(ByteArrayOutputStream out, String s) {
-        byte[] bytes = s.getBytes(StandardCharsets.UTF_8);
+        // Encode JVMS §4.4.7 Modified UTF-8 safely (NUL -> 0xC0 0x80, 16-bit length guarded)
+        ByteArrayOutputStream utf = new ByteArrayOutputStream(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c >= 0x0001 && c <= 0x007F) {
+                utf.write(c);
+            } else if (c <= 0x07FF) {
+                utf.write(0xC0 | ((c >>> 6) & 0x1F));
+                utf.write(0x80 | (c & 0x3F));
+            } else {
+                utf.write(0xE0 | ((c >>> 12) & 0x0F));
+                utf.write(0x80 | ((c >>> 6) & 0x3F));
+                utf.write(0x80 | (c & 0x3F));
+            }
+        }
+        byte[] bytes = utf.toByteArray();
+        if (bytes.length > 65535) {
+            throw new IllegalStateException("Modified UTF-8 constant exceeds JVMS 65535-byte limit");
+        }
         out.write(ClassFileParser.CONSTANT_UTF8);
         writeU2(out, bytes.length);
         out.write(bytes, 0, bytes.length);

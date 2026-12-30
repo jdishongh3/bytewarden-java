@@ -155,6 +155,21 @@ public final class ClassFileParser {
             String desc = nat != null ? resolveUtf8(nat.index2()) : "";
             return new InvokeDynamicRef(e.index1(), name, desc);
         }
+
+        public InvokeDynamicRef resolveConstantDynamic(int condyIdx) {
+            if (condyIdx <= 0 || condyIdx >= constantPool.length || constantPool[condyIdx] == null) {
+                return null;
+            }
+            CpEntry e = constantPool[condyIdx];
+            if (e.tag() != CONSTANT_DYNAMIC) {
+                return null;
+            }
+            CpEntry nat = (e.index2() > 0 && e.index2() < constantPool.length)
+                ? constantPool[e.index2()] : null;
+            String name = nat != null ? resolveUtf8(nat.index1()) : "";
+            String desc = nat != null ? resolveUtf8(nat.index2()) : "";
+            return new InvokeDynamicRef(e.index1(), name, desc);
+        }
     }
 
     public record MemberRef(String owner, String name, String descriptor) {
@@ -166,6 +181,10 @@ public final class ClassFileParser {
     public record InvokeDynamicRef(int bootstrapMethodAttrIndex, String name, String descriptor) {}
 
     public static ParsedClassFile parse(byte[] raw) {
+        return parseInternal(raw, true);
+    }
+
+    static ParsedClassFile parseInternal(byte[] raw, boolean copyRaw) {
         if (raw == null || raw.length < 24) {
             throw new IllegalArgumentException("Truncated JVM classfile (< 24 bytes)");
         }
@@ -190,14 +209,23 @@ public final class ClassFileParser {
             switch (tag) {
                 case CONSTANT_UTF8 -> {
                     int len = c.readU2();
-                    byte[] utfBytes = c.readBytes(len);
-                    cp[i] = new CpEntry(tag, decodeModifiedUtf8(utfBytes), 0, 0, 0L);
+                    if (len > c.remaining()) {
+                        throw new IllegalArgumentException("Truncated CONSTANT_Utf8 length: " + len);
+                    }
+                    int utfStart = c.pos();
+                    c.skip(len);
+                    cp[i] = new CpEntry(tag, decodeModifiedUtf8(raw, utfStart, len), 0, 0, 0L);
                 }
                 case CONSTANT_INTEGER, CONSTANT_FLOAT -> {
                     int bits = c.readInt();
                     cp[i] = new CpEntry(tag, null, 0, 0, Integer.toUnsignedLong(bits));
                 }
                 case CONSTANT_LONG, CONSTANT_DOUBLE -> {
+                    if (i + 1 >= cpCount) {
+                        throw new IllegalArgumentException(
+                            "Constant pool overflow: 2-slot entry at final index " + i
+                        );
+                    }
                     long bits = c.readLong();
                     cp[i] = new CpEntry(tag, null, 0, 0, bits);
                     i++; // JVMS §4.4.5: Long and Double occupy 2 constant pool slots
@@ -237,7 +265,7 @@ public final class ClassFileParser {
             interfaces.add(resolveClassFromCp(cp, c.readU2()));
         }
 
-        // Skip fields (preserving cursor accuracy)
+        // Skip fields (preserving cursor accuracy and rejecting overflowing lengths)
         int fieldCount = c.readU2();
         for (int i = 0; i < fieldCount; i++) {
             c.skip(6); // access_flags, name_index, descriptor_index
@@ -245,6 +273,9 @@ public final class ClassFileParser {
             for (int a = 0; a < attrCount; a++) {
                 c.skip(2);
                 int attrLen = c.readInt();
+                if (attrLen < 0 || attrLen > c.remaining()) {
+                    throw new IllegalArgumentException("Invalid field attribute length: " + attrLen);
+                }
                 c.skip(attrLen);
             }
         }
@@ -263,17 +294,27 @@ public final class ClassFileParser {
                 int attrStart = c.pos();
                 String attrName = resolveUtf8FromCp(cp, c.readU2());
                 int attrLen = c.readInt();
+                if (attrLen < 0 || attrLen > c.remaining()) {
+                    throw new IllegalArgumentException("Invalid method attribute length: " + attrLen);
+                }
                 int attrPayloadStart = c.pos();
-                if ("Code".equals(attrName) && attrLen >= 12) {
+                int attrEnd = attrPayloadStart + attrLen;
+                if ("Code".equals(attrName)) {
+                    if (codeAttr != null) {
+                        throw new IllegalArgumentException("Duplicate Code attribute on method: " + mName + mDesc);
+                    }
+                    if (attrLen < 12) {
+                        throw new IllegalArgumentException("Truncated Code attribute length: " + attrLen);
+                    }
                     int maxStack = c.readU2();
                     int maxLocals = c.readU2();
                     int codeLen = c.readInt();
-                    if (codeLen < 0 || codeLen > attrLen - 8) {
+                    if (codeLen < 0 || codeLen > attrLen - 12) {
                         throw new IllegalArgumentException("Corrupt Code attribute length: " + codeLen);
                     }
                     byte[] code = c.readBytes(codeLen);
-                    c.seek(attrPayloadStart + attrLen);
-                    codeAttr = new RawCodeAttr(attrStart, c.pos(), maxStack, maxLocals, code);
+                    c.seek(attrEnd);
+                    codeAttr = new RawCodeAttr(attrStart, attrEnd, maxStack, maxLocals, code);
                 } else {
                     c.skip(attrLen);
                 }
@@ -287,26 +328,39 @@ public final class ClassFileParser {
         for (int a = 0; a < classAttrCount; a++) {
             String attrName = resolveUtf8FromCp(cp, c.readU2());
             int attrLen = c.readInt();
+            if (attrLen < 0 || attrLen > c.remaining()) {
+                throw new IllegalArgumentException("Invalid class attribute length: " + attrLen);
+            }
             int payloadStart = c.pos();
+            int payloadEnd = payloadStart + attrLen;
             if ("BootstrapMethods".equals(attrName)) {
+                if (attrLen < 2) {
+                    throw new IllegalArgumentException("Truncated BootstrapMethods attribute: " + attrLen);
+                }
                 int numBsm = c.readU2();
                 for (int b = 0; b < numBsm; b++) {
+                    if (c.pos() + 4 > payloadEnd) {
+                        throw new IllegalArgumentException("Truncated BootstrapMethods entry #" + b);
+                    }
                     int mhIdx = c.readU2();
                     int numArgs = c.readU2();
+                    if ((long) numArgs * 2L > payloadEnd - c.pos()) {
+                        throw new IllegalArgumentException("Truncated BootstrapMethods arguments for entry #" + b);
+                    }
                     int[] bsmArgs = new int[numArgs];
                     for (int k = 0; k < numArgs; k++) {
                         bsmArgs[k] = c.readU2();
                     }
                     bootstraps.add(new BootstrapMethod(mhIdx, bsmArgs));
                 }
-                c.seek(payloadStart + attrLen);
+                c.seek(payloadEnd);
             } else {
                 c.skip(attrLen);
             }
         }
 
         return new ParsedClassFile(
-            Arrays.copyOf(raw, raw.length),
+            copyRaw ? Arrays.copyOf(raw, raw.length) : raw,
             minor,
             major,
             cpCount,
@@ -315,9 +369,9 @@ public final class ClassFileParser {
             accessFlags,
             className,
             superName,
-            List.copyOf(interfaces),
-            List.copyOf(methods),
-            List.copyOf(bootstraps),
+            interfaces.isEmpty() ? List.of() : List.copyOf(interfaces),
+            methods.isEmpty() ? List.of() : List.copyOf(methods),
+            bootstraps.isEmpty() ? List.of() : List.copyOf(bootstraps),
             SecurityModels.sha256Hex(raw)
         );
     }
@@ -332,28 +386,52 @@ public final class ClassFileParser {
         return cp[idx].tag() == CONSTANT_CLASS ? resolveUtf8FromCp(cp, cp[idx].index1()) : "";
     }
 
-    private static String decodeModifiedUtf8(byte[] bytes) {
-        // Handle standard UTF-8 cleanly; JVMS modified UTF-8 encodes NUL as 0xC0 0x80
-        boolean hasModifiedNull = false;
-        for (int i = 0; i + 1 < bytes.length; i++) {
-            if ((bytes[i] & 0xFF) == 0xC0 && (bytes[i + 1] & 0xFF) == 0x80) {
-                hasModifiedNull = true;
+    public static String decodeModifiedUtf8(byte[] bytes, int offset, int len) {
+        int end = offset + len;
+        boolean ascii = true;
+        for (int i = offset; i < end; i++) {
+            if (bytes[i] < 0) {
+                ascii = false;
                 break;
             }
         }
-        if (!hasModifiedNull) {
-            return new String(bytes, StandardCharsets.UTF_8);
+        if (ascii) {
+            return new String(bytes, offset, len, StandardCharsets.ISO_8859_1);
         }
-        StringBuilder sb = new StringBuilder(bytes.length);
-        for (int i = 0; i < bytes.length; i++) {
-            if (i + 1 < bytes.length && (bytes[i] & 0xFF) == 0xC0 && (bytes[i + 1] & 0xFF) == 0x80) {
-                sb.append('\0');
+        // Full JVMS §4.4.7 Modified UTF-8 decoder (handles 0xC0 0x80 NUL + 2/3-byte CESU-8 surrogates)
+        char[] chars = new char[len];
+        int out = 0;
+        int i = offset;
+        while (i < end) {
+            int b1 = bytes[i] & 0xFF;
+            if ((b1 & 0x80) == 0) {
+                chars[out++] = (char) b1;
                 i++;
+            } else if ((b1 & 0xE0) == 0xC0 && i + 1 < end) {
+                int b2 = bytes[i + 1] & 0xFF;
+                if ((b2 & 0xC0) != 0x80) {
+                    chars[out++] = '\uFFFD';
+                    i++;
+                } else {
+                    chars[out++] = (char) (((b1 & 0x1F) << 6) | (b2 & 0x3F));
+                    i += 2;
+                }
+            } else if ((b1 & 0xF0) == 0xE0 && i + 2 < end) {
+                int b2 = bytes[i + 1] & 0xFF;
+                int b3 = bytes[i + 2] & 0xFF;
+                if ((b2 & 0xC0) != 0x80 || (b3 & 0xC0) != 0x80) {
+                    chars[out++] = '\uFFFD';
+                    i++;
+                } else {
+                    chars[out++] = (char) (((b1 & 0x0F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F));
+                    i += 3;
+                }
             } else {
-                sb.append((char) (bytes[i] & 0xFF));
+                chars[out++] = '\uFFFD';
+                i++;
             }
         }
-        return sb.toString();
+        return new String(chars, 0, out);
     }
 
     private static final class Cursor {
@@ -368,6 +446,10 @@ public final class ClassFileParser {
             return pos;
         }
 
+        int remaining() {
+            return buf.length - pos;
+        }
+
         void seek(int target) {
             if (target < 0 || target > buf.length) {
                 throw new IllegalArgumentException("Classfile seek out of bounds: " + target);
@@ -376,26 +458,26 @@ public final class ClassFileParser {
         }
 
         void skip(int n) {
-            if (n < 0 || pos + n > buf.length) {
+            if (n < 0 || n > buf.length - pos) {
                 throw new IllegalArgumentException("Classfile truncated during skip(" + n + ")");
             }
             pos += n;
         }
 
         int readU1() {
-            if (pos + 1 > buf.length) throw new IllegalArgumentException("Unexpected EOF (u1)");
+            if (1 > buf.length - pos) throw new IllegalArgumentException("Unexpected EOF (u1)");
             return buf[pos++] & 0xFF;
         }
 
         int readU2() {
-            if (pos + 2 > buf.length) throw new IllegalArgumentException("Unexpected EOF (u2)");
+            if (2 > buf.length - pos) throw new IllegalArgumentException("Unexpected EOF (u2)");
             int v = ((buf[pos] & 0xFF) << 8) | (buf[pos + 1] & 0xFF);
             pos += 2;
             return v;
         }
 
         int readInt() {
-            if (pos + 4 > buf.length) throw new IllegalArgumentException("Unexpected EOF (u4)");
+            if (4 > buf.length - pos) throw new IllegalArgumentException("Unexpected EOF (u4)");
             int v = ((buf[pos] & 0xFF) << 24)
                 | ((buf[pos + 1] & 0xFF) << 16)
                 | ((buf[pos + 2] & 0xFF) << 8)
@@ -411,7 +493,7 @@ public final class ClassFileParser {
         }
 
         byte[] readBytes(int n) {
-            if (n < 0 || pos + n > buf.length) {
+            if (n < 0 || n > buf.length - pos) {
                 throw new IllegalArgumentException("Unexpected EOF reading " + n + " bytes");
             }
             byte[] slice = Arrays.copyOfRange(buf, pos, pos + n);

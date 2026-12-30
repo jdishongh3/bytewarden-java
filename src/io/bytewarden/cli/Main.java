@@ -12,9 +12,12 @@ import io.bytewarden.model.SecurityModels.GadgetChainWitness;
 import io.bytewarden.model.SecurityModels.JarLockDocument;
 import io.bytewarden.model.SecurityModels.ScanReport;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.List;
 import java.util.Locale;
 
@@ -27,20 +30,25 @@ public final class Main {
     public static void main(String[] args) throws Exception {
         String cmd = args.length >= 1 ? args[0] : "chaos";
 
-        switch (cmd) {
-            case "-h", "--help", "help" -> printUsage();
-            case "version" -> System.out.println("bytewarden-java " + SecurityModels.VERSION
-                + " (Java " + Runtime.version() + ", zero external dependencies)");
-            case "chaos" -> System.exit(runChaos(args));
-            case "bench" -> runBench();
-            case "scan" -> System.exit(runScan(args));
-            case "lock" -> System.exit(runLock(args));
-            case "verify" -> System.exit(runVerify(args));
-            default -> {
-                System.err.println("Unknown command: " + cmd);
-                printUsage();
-                System.exit(2);
+        try {
+            switch (cmd) {
+                case "-h", "--help", "help" -> printUsage();
+                case "version" -> System.out.println("bytewarden-java " + SecurityModels.VERSION
+                    + " (Java " + Runtime.version() + ", zero external dependencies)");
+                case "chaos" -> System.exit(runChaos(args));
+                case "bench" -> runBench();
+                case "scan" -> System.exit(runScan(args));
+                case "lock" -> System.exit(runLock(args));
+                case "verify" -> System.exit(runVerify(args));
+                default -> {
+                    System.err.println("Unknown command: " + cmd);
+                    printUsage();
+                    System.exit(2);
+                }
             }
+        } catch (IOException | IllegalArgumentException e) {
+            System.err.println("ByteWarden error: " + e.getMessage());
+            System.exit(2);
         }
     }
 
@@ -62,14 +70,28 @@ public final class Main {
         String reportPath = null;
         String sarifPath = null;
         for (int i = 1; i < args.length; i++) {
-            if ("--report".equals(args[i]) && i + 1 < args.length) {
+            if ("--report".equals(args[i])) {
+                if (i + 1 >= args.length) {
+                    System.err.println("Missing path after --report");
+                    return 2;
+                }
                 reportPath = args[++i];
-            } else if ("--sarif".equals(args[i]) && i + 1 < args.length) {
+            } else if ("--sarif".equals(args[i])) {
+                if (i + 1 >= args.length) {
+                    System.err.println("Missing path after --sarif");
+                    return 2;
+                }
                 sarifPath = args[++i];
+            } else {
+                System.err.println("Unknown option for chaos: " + args[i]);
+                return 2;
             }
         }
 
         ChaosSummary sum = ChaosSuite.runChaosSuite();
+        int livePatchTargets = (int) ChaosSuite.buildAttackFixtures().stream()
+            .filter(ChaosSuite.AttackFixture::testLiveNeutralize)
+            .count();
         System.out.println("=== ByteWarden Java 21/25 — 12-Attack JVM Bytecode & Serialization Chaos Suite ===");
         for (ChaosCaseResult r : sum.attacks()) {
             System.out.printf(Locale.ROOT,
@@ -97,21 +119,17 @@ public final class Main {
         System.out.printf(Locale.ROOT,
             "Summary: Attacks=%d/%d | LivePatched=%d/%d | Benign=%d/%d | VirtualThreads=%,.0f cls/s (%.1f MB/s)%n",
             sum.attacksDefeated(), sum.attacks().size(),
-            sum.liveNeutralizedCount(), sum.liveNeutralizedCount(),
+            sum.liveNeutralizedCount(), livePatchTargets,
             sum.benignPassed(), sum.benign().size(),
             vt.classesPerSec(), vt.mbPerSec()
         );
 
         if (reportPath != null) {
-            Path p = Path.of(reportPath);
-            if (p.getParent() != null) Files.createDirectories(p.getParent());
-            Files.writeString(p, ChaosSuite.renderHtmlReport(sum), StandardCharsets.UTF_8);
+            atomicWriteUtf8(Path.of(reportPath), ChaosSuite.renderHtmlReport(sum));
             System.out.println("HTML/SVG executive report written to: " + reportPath);
         }
         if (sarifPath != null) {
-            Path p = Path.of(sarifPath);
-            if (p.getParent() != null) Files.createDirectories(p.getParent());
-            Files.writeString(p, GadgetGraphAnalyzer.renderSarif210(sum.aggregateClassReport()), StandardCharsets.UTF_8);
+            atomicWriteUtf8(Path.of(sarifPath), GadgetGraphAnalyzer.renderSarif210(sum.aggregateClassReport()));
             System.out.println("SARIF 2.1.0 report written to: " + sarifPath);
         }
 
@@ -139,8 +157,15 @@ public final class Main {
         Path target = Path.of(args[1]);
         String sarifPath = null;
         for (int i = 2; i < args.length; i++) {
-            if ("--sarif".equals(args[i]) && i + 1 < args.length) {
+            if ("--sarif".equals(args[i])) {
+                if (i + 1 >= args.length) {
+                    System.err.println("Missing path after --sarif");
+                    return 2;
+                }
                 sarifPath = args[++i];
+            } else {
+                System.err.println("Unknown option for scan: " + args[i]);
+                return 2;
             }
         }
         ScanReport rep = GadgetGraphAnalyzer.analyzePath(target);
@@ -157,7 +182,7 @@ public final class Main {
             System.out.println("  [CRITICAL] " + gw.ruleId() + " " + gw.summary());
         }
         if (sarifPath != null) {
-            Files.writeString(Path.of(sarifPath), GadgetGraphAnalyzer.renderSarif210(rep), StandardCharsets.UTF_8);
+            atomicWriteUtf8(Path.of(sarifPath), GadgetGraphAnalyzer.renderSarif210(rep));
             System.out.println("SARIF 2.1.0 written to: " + sarifPath);
         }
         return rep.hasCriticalOrHighFindings() ? 1 : 0;
@@ -171,13 +196,20 @@ public final class Main {
         Path target = Path.of(args[1]);
         Path outPath = Path.of("jar.lock.json");
         for (int i = 2; i < args.length; i++) {
-            if ("--out".equals(args[i]) && i + 1 < args.length) {
+            if ("--out".equals(args[i])) {
+                if (i + 1 >= args.length) {
+                    System.err.println("Missing path after --out");
+                    return 2;
+                }
                 outPath = Path.of(args[++i]);
+            } else {
+                System.err.println("Unknown option for lock: " + args[i]);
+                return 2;
             }
         }
         ScanReport rep = GadgetGraphAnalyzer.analyzePath(target);
         JarLockDocument doc = GadgetGraphAnalyzer.buildLockDocument(rep);
-        Files.writeString(outPath, GadgetGraphAnalyzer.serializeLockJson(doc), StandardCharsets.UTF_8);
+        atomicWriteUtf8(outPath, GadgetGraphAnalyzer.serializeLockJson(doc));
         System.out.println("Pinned " + doc.classes().size() + " classes -> " + outPath
             + " (overallSha256=" + doc.overallSha256().substring(0, 16) + "...)");
         return 0;
@@ -191,8 +223,15 @@ public final class Main {
         Path target = Path.of(args[1]);
         Path lockPath = Path.of("jar.lock.json");
         for (int i = 2; i < args.length; i++) {
-            if ("--lock".equals(args[i]) && i + 1 < args.length) {
+            if ("--lock".equals(args[i])) {
+                if (i + 1 >= args.length) {
+                    System.err.println("Missing path after --lock");
+                    return 2;
+                }
                 lockPath = Path.of(args[++i]);
+            } else {
+                System.err.println("Unknown option for verify: " + args[i]);
+                return 2;
             }
         }
         JarLockDocument expected = GadgetGraphAnalyzer.parseLockJson(
@@ -206,5 +245,25 @@ public final class Main {
             + " removed=" + diff.removedClasses().size()
             + " mutated=" + diff.mutatedClasses().size());
         return diff.verified() ? 0 : 1;
+    }
+
+    private static void atomicWriteUtf8(Path target, String content) throws IOException {
+        Path abs = target.toAbsolutePath();
+        Path parent = abs.getParent();
+        if (parent != null) {
+            Files.createDirectories(parent);
+        }
+        Path tmp = Files.createTempFile(parent != null ? parent : Path.of("."), ".bytewarden-", ".tmp");
+        try {
+            Files.writeString(tmp, content, StandardCharsets.UTF_8);
+            try {
+                Files.move(tmp, abs, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(tmp, abs, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (IOException | RuntimeException e) {
+            Files.deleteIfExists(tmp);
+            throw e;
+        }
     }
 }

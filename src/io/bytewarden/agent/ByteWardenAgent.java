@@ -2,6 +2,8 @@ package io.bytewarden.agent;
 
 import io.bytewarden.bytecode.BytecodeAnalyzer;
 import io.bytewarden.bytecode.BytecodePatcher;
+import io.bytewarden.bytecode.ClassFileParser;
+import io.bytewarden.bytecode.ClassFileParser.ParsedClassFile;
 import io.bytewarden.model.SecurityModels;
 import io.bytewarden.model.SecurityModels.BytecodeFinding;
 import io.bytewarden.model.SecurityModels.ClassAnalysis;
@@ -41,9 +43,17 @@ public final class ByteWardenAgent {
     private static final CopyOnWriteArrayList<RuntimeEnforcementEvent> AUDIT_LOG = new CopyOnWriteArrayList<>();
 
     public static void premain(String agentArgs, Instrumentation inst) {
-        String prefix = parsePrefixArg(agentArgs);
+        installTransformer(agentArgs, inst);
+    }
+
+    public static void agentmain(String agentArgs, Instrumentation inst) {
+        installTransformer(agentArgs, inst);
+    }
+
+    private static void installTransformer(String agentArgs, Instrumentation inst) {
+        List<String> prefixes = parsePrefixArgs(agentArgs);
         ACTIVE.set(true);
-        inst.addTransformer(new ByteWardenTransformer(prefix), false);
+        inst.addTransformer(new ByteWardenTransformer(prefixes), true);
     }
 
     public static boolean isActive() {
@@ -62,30 +72,68 @@ public final class ByteWardenAgent {
         StringBuilder sb = new StringBuilder();
         for (RuntimeEnforcementEvent ev : AUDIT_LOG) {
             sb.append(ev.className()).append('|')
+              .append(String.join(",", ev.neutralizedMethods())).append('|')
+              .append(String.join(",", ev.triggeredRuleIds())).append('|')
               .append(ev.originalSha256()).append('|')
               .append(ev.patchedSha256()).append('\n');
         }
         return SecurityModels.sha256Hex(sb.toString().getBytes(StandardCharsets.UTF_8));
     }
 
-    private static String parsePrefixArg(String agentArgs) {
+    private static List<String> parsePrefixArgs(String agentArgs) {
         if (agentArgs == null || agentArgs.isBlank()) {
-            return "sandbox/";
+            return List.of("sandbox/");
         }
+        List<String> prefixes = new ArrayList<>();
         for (String part : agentArgs.split(",")) {
             String trimmed = part.trim();
-            if (trimmed.startsWith("prefix=")) {
-                return trimmed.substring("prefix=".length()).replace('.', '/');
+            if (trimmed.isEmpty()) continue;
+            String val = trimmed.startsWith("prefix=") ? trimmed.substring("prefix=".length()) : trimmed;
+            for (String sub : val.split("[;:]")) {
+                String p = sub.trim().replace('.', '/');
+                if (p.equals("*") || p.equalsIgnoreCase("all")) {
+                    return List.of(); // Empty list = guard all non-JDK/non-agent classes
+                }
+                if (!p.isEmpty()) {
+                    prefixes.add(p);
+                }
             }
         }
-        return agentArgs.trim().replace('.', '/');
+        return prefixes.isEmpty() ? List.of("sandbox/") : List.copyOf(prefixes);
     }
 
     private static final class ByteWardenTransformer implements ClassFileTransformer {
-        private final String targetPrefix;
+        private static final ThreadLocal<Boolean> IN_TRANSFORM = ThreadLocal.withInitial(() -> Boolean.FALSE);
 
-        ByteWardenTransformer(String targetPrefix) {
-            this.targetPrefix = targetPrefix;
+        private final List<String> targetPrefixes;
+        private final ClassLoader agentLoader = ByteWardenAgent.class.getClassLoader();
+        private final ClassLoader platformLoader = ClassLoader.getPlatformClassLoader();
+
+        ByteWardenTransformer(List<String> targetPrefixes) {
+            this.targetPrefixes = targetPrefixes;
+        }
+
+        private boolean isTrustedSystemClass(ClassLoader loader, String className) {
+            if (loader == null || loader == platformLoader) {
+                if (className.startsWith("java/") || className.startsWith("jdk/")
+                    || className.startsWith("sun/") || className.startsWith("javax/")
+                    || className.startsWith("com/sun/")) {
+                    return true;
+                }
+            }
+            return loader == agentLoader && className.startsWith("io/bytewarden/");
+        }
+
+        private boolean matchesTargetPrefix(String className) {
+            if (targetPrefixes.isEmpty()) {
+                return true;
+            }
+            for (String prefix : targetPrefixes) {
+                if (className.startsWith(prefix)) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         @Override
@@ -96,46 +144,100 @@ public final class ByteWardenAgent {
             ProtectionDomain protectionDomain,
             byte[] classfileBuffer
         ) {
-            if (className == null || classfileBuffer == null) {
-                return null;
-            }
-            // Never interfere with JDK bootstrap classes or ByteWarden itself
-            if (className.startsWith("java/") || className.startsWith("jdk/")
-                || className.startsWith("sun/") || className.startsWith("io/bytewarden/")) {
-                return null;
-            }
-            if (!targetPrefix.isEmpty() && !className.startsWith(targetPrefix)) {
+            if (classfileBuffer == null || Boolean.TRUE.equals(IN_TRANSFORM.get())) {
                 return null;
             }
 
-            CLASSES_INSPECTED.incrementAndGet();
-            ClassAnalysis analysis = BytecodeAnalyzer.analyze(classfileBuffer);
-            if (!analysis.hasBlockingFindings()) {
-                return null; // Benign class runs untouched at native JIT speed!
-            }
-
-            Set<String> badMethods = new HashSet<>();
-            List<String> ruleIds = new ArrayList<>();
-            for (BytecodeFinding bf : analysis.findings()) {
-                if (bf.severity().weight() >= Severity.HIGH.weight()) {
-                    badMethods.add(bf.methodName());
-                    if (!ruleIds.contains(bf.ruleId())) {
-                        ruleIds.add(bf.ruleId());
+            IN_TRANSFORM.set(Boolean.TRUE);
+            try {
+                ParsedClassFile parsed = null;
+                String effectiveName = className;
+                if (effectiveName == null) {
+                    // ClassLoader.defineClass(null, ...) arrives with className == null.
+                    // Extract internal class name directly from binary classfile so it cannot evade inspection.
+                    try {
+                        parsed = ClassFileParser.parse(classfileBuffer);
+                        effectiveName = parsed.className();
+                    } catch (Throwable t) {
+                        if (targetPrefixes.isEmpty()) {
+                            return failClosed("<unnamed-malformed>", classfileBuffer);
+                        }
+                        return null;
                     }
                 }
-            }
+                if (effectiveName == null || effectiveName.isEmpty()) {
+                    return null;
+                }
+                // Never interfere with trusted JDK bootstrap/platform classes or ByteWarden's own classloader
+                if (isTrustedSystemClass(loader, effectiveName)) {
+                    return null;
+                }
+                if (!matchesTargetPrefix(effectiveName)) {
+                    return null;
+                }
 
-            BytecodePatcher.PatchResult patched = BytecodePatcher.neutralizeMethods(
-                classfileBuffer, badMethods, String.join(",", ruleIds)
-            );
+                CLASSES_INSPECTED.incrementAndGet();
+                try {
+                    // Single-parse representation parity: parse once, share ParsedClassFile across analyze & patch
+                    if (parsed == null) {
+                        parsed = ClassFileParser.parse(classfileBuffer);
+                    }
+                    ClassAnalysis analysis = BytecodeAnalyzer.analyze(parsed);
+                    if (!analysis.hasBlockingFindings()) {
+                        return null; // Benign class runs untouched at native JIT speed!
+                    }
+
+                    Set<String> badMethods = new HashSet<>();
+                    List<String> ruleIds = new ArrayList<>();
+                    for (BytecodeFinding bf : analysis.findings()) {
+                        if (bf.severity().weight() >= Severity.HIGH.weight()) {
+                            // Use exact name+descriptor so clean overloads remain untouched
+                            badMethods.add(bf.methodName() + bf.methodDescriptor());
+                            if (!ruleIds.contains(bf.ruleId())) {
+                                ruleIds.add(bf.ruleId());
+                            }
+                        }
+                    }
+
+                    BytecodePatcher.PatchResult patched = BytecodePatcher.neutralizeMethods(
+                        parsed, badMethods, String.join(",", ruleIds)
+                    );
+                    if (patched.methodsNeutralized() == 0) {
+                        return failClosed(effectiveName, classfileBuffer);
+                    }
+                    AUDIT_LOG.add(new RuntimeEnforcementEvent(
+                        effectiveName,
+                        patched.neutralizedMethods(),
+                        List.copyOf(ruleIds),
+                        analysis.sha256Hex(),
+                        SecurityModels.sha256Hex(patched.patchedBytes())
+                    ));
+                    return patched.patchedBytes();
+                } catch (Throwable t) {
+                    // Fail-closed: never allow unpatched/malformed bytecode in a guarded prefix to slip past an exception.
+                    return failClosed(effectiveName, classfileBuffer);
+                }
+            } finally {
+                IN_TRANSFORM.remove();
+            }
+        }
+
+        // Non-empty non-CAFEBABE sentinel: sun.instrument.TransformerManager ignores 0-length arrays (fail-open),
+        // whereas a 4-byte invalid-magic array forces HotSpot to abort class loading with ClassFormatError.
+        private static final byte[] FAIL_CLOSED_SENTINEL = new byte[]{
+            (byte) 0xDE, (byte) 0xAD, (byte) 0xFA, (byte) 0x11
+        };
+
+        private byte[] failClosed(String effectiveName, byte[] originalBytes) {
+            byte[] rejectBytes = FAIL_CLOSED_SENTINEL.clone();
             AUDIT_LOG.add(new RuntimeEnforcementEvent(
-                className,
-                patched.neutralizedMethods(),
-                List.copyOf(ruleIds),
-                analysis.sha256Hex(),
-                SecurityModels.sha256Hex(patched.patchedBytes())
+                effectiveName,
+                List.of("<FAIL_CLOSED>"),
+                List.of("BW-AGENT-FAIL-CLOSED"),
+                SecurityModels.sha256Hex(originalBytes),
+                SecurityModels.sha256Hex(rejectBytes)
             ));
-            return patched.patchedBytes();
+            return rejectBytes;
         }
     }
 }

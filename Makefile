@@ -21,7 +21,7 @@ jar: $(TARGET_JAR)
 $(TARGET_JAR): $(MAIN_SRCS)
 	@mkdir -p $(CLASSES_DIR)
 	$(JAVAC) $(JAVAC_FLAGS) -d $(CLASSES_DIR) $(MAIN_SRCS)
-	@printf "Manifest-Version: 1.0\nMain-Class: io.bytewarden.cli.Main\nPremain-Class: io.bytewarden.agent.ByteWardenAgent\nCan-Retransform-Classes: true\nCan-Redefine-Classes: true\n" > $(BUILD_DIR)/MANIFEST.MF
+	@printf "Manifest-Version: 1.0\nMain-Class: io.bytewarden.cli.Main\nPremain-Class: io.bytewarden.agent.ByteWardenAgent\nAgent-Class: io.bytewarden.agent.ByteWardenAgent\nCan-Retransform-Classes: true\nCan-Redefine-Classes: true\n" > $(BUILD_DIR)/MANIFEST.MF
 	$(JAR) cfm $(TARGET_JAR) $(BUILD_DIR)/MANIFEST.MF -C $(CLASSES_DIR) .
 
 test: $(TARGET_JAR) $(TEST_SRCS)
